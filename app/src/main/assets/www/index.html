@@ -312,7 +312,7 @@ function drawMarker(c,lt,dur){
   ctx.fillStyle='rgba(245,184,61,.25)';ctx.beginPath();ctx.arc(Fx,Fy,14*u,0,7);ctx.fill();ctx.stroke();
   ctx.beginPath();ctx.moveTo(Fx-22*u,Fy);ctx.lineTo(Fx-8*u,Fy);ctx.moveTo(Fx+8*u,Fy);ctx.lineTo(Fx+22*u,Fy);ctx.moveTo(Fx,Fy-22*u);ctx.lineTo(Fx,Fy-8*u);ctx.moveTo(Fx,Fy+8*u);ctx.lineTo(Fx,Fy+22*u);ctx.stroke();ctx.restore();
 }
-function filterStr(c){let s=FILTERS[c.filter]?.[1]||'';if(c.bright)s+=` brightness(${1+c.bright/100})`;if(c.contrast)s+=` contrast(${1+c.contrast/100})`;if(c.sat)s+=` saturate(${1+c.sat/100})`;return s.trim()||'none'}
+function filterStr(c){let s=(nightFilter(c)+' '+(FILTERS[c.filter]?.[1]||'')).trim();if(c.bright)s+=` brightness(${1+c.bright/100})`;if(c.contrast)s+=` contrast(${1+c.contrast/100})`;if(c.sat)s+=` saturate(${1+c.sat/100})`;return s.trim()||'none'}
 function wrapLines(text,maxW){const out=[];for(const para of String(text).split('\n')){const words=para.split(' ');let line='';for(const w of words){const t=line?line+' '+w:w;if(ctx.measureText(t).width>maxW&&line){out.push(line);line=w}else line=t}out.push(line)}return out}
 function drawText(x,lt){
   const W=cv.width,H=cv.height,fs=x.size/100*H;
@@ -438,6 +438,65 @@ function keyDelHere(){const c=getSel();if(!c||!c.zKeys)return;const v=infoAt(c,S
 function keyDelAll(){const c=getSel();if(!c||!c.zKeys||!c.zKeys.length)return;const prev=snap();const v=infoAt(c,S.time);const f=v?focusAt(c,v.lt):[c.zx??.5,c.zy??.5];c.zx=f[0];c.zy=f[1];c.zKeys=[];commit(prev);renderTimeline();renderInsp();toast('Keyframes borrados')}
 
 const IS_MOBILE=1;
+/* ---------- light and scene (night and day): black point, noise, shadows, highlights and sharpness (SVG filters on the canvas; work offline) ---------- */
+let NF_SVG=null;const NF_DONE=new Set();
+const NIGHT_KEYS=['nBlack','nDenoise','nShadow','nHigh','nSharp'];
+const NIGHT_PRESETS={off:['Apagado',{nShadow:0,nHigh:0,nBlack:0,nDenoise:0,nSharp:0}],
+  suave:['Noche suave',{bright:0,nShadow:35,nHigh:15,nBlack:5,nDenoise:20,nSharp:10}],fuerte:['Noche fuerte',{bright:0,nShadow:70,nHigh:30,nBlack:12,nDenoise:45,nSharp:25}],chapa:['Leer chapas',{bright:0,nShadow:55,nHigh:40,nBlack:8,nDenoise:15,nSharp:45}],
+  sol:['Sol fuerte',{bright:0,nShadow:20,nHigh:60,nBlack:0,nDenoise:0,nSharp:10}],contraluz:['Contraluz',{bright:0,nShadow:55,nHigh:50,nBlack:0,nDenoise:10,nSharp:10}],nublado:['Día nublado',{bright:0,nShadow:0,nHigh:0,nBlack:10,nDenoise:0,nSharp:15,contrast:12,sat:20}]};
+function nightOn(c){return NIGHT_KEYS.some(k=>+(c[k]||0)>0)}
+function nightFilter(c){
+  if(!nightOn(c))return '';
+  const k=Math.max(.35,cv.width/1920),sh=+(c.nShadow||0),hl=+(c.nHigh||0),bl=+(c.nBlack||0),dn=+(c.nDenoise||0),sp=+(c.nSharp||0);
+  const e=+(1/(1+sh/100*1.6)).toFixed(3),b=bl/100*.18,slope=+(1/(1-b)).toFixed(4),icpt=+(-b/(1-b)).toFixed(4);
+  const sd=+(dn/100*1.8*k).toFixed(2),mix=+(dn/100*.75).toFixed(3),a=+(sp/100*.9).toFixed(3);
+  const id='nf'+[bl,dn,sh,hl,sp,Math.round(k*100)].join('_');
+  if(!NF_DONE.has(id)){
+    if(!NF_SVG){NF_SVG=document.createElementNS('http://www.w3.org/2000/svg','svg');NF_SVG.setAttribute('width','0');NF_SVG.setAttribute('height','0');NF_SVG.setAttribute('aria-hidden','true');NF_SVG.style.cssText='position:absolute;width:0;height:0;overflow:hidden';document.body.appendChild(NF_SVG)}
+    const fn=(t,attrs)=>['R','G','B'].map(ch=>`<feFunc${ch} type="${t}" ${attrs}/>`).join('');
+    let h=`<filter id="${id}" color-interpolation-filters="sRGB">`,last='SourceGraphic';
+    if(bl>0){h+=`<feComponentTransfer in="${last}" result="lv">${fn('linear',`slope="${slope}" intercept="${icpt}"`)}</feComponentTransfer>`;last='lv'}
+    if(dn>0){h+=`<feGaussianBlur in="${last}" stdDeviation="${sd}" result="bl"/><feComposite in="bl" in2="${last}" operator="arithmetic" k1="0" k2="${mix}" k3="${+(1-mix).toFixed(3)}" k4="0" result="dn"/>`;last='dn'}
+    if(sh>0||hl>0){ // one tone curve: shadows go up, upper tones come down a bit, black stays black and white stays white
+      const tv=[];for(let i=0;i<=32;i++){const x=i/32;let y=Math.pow(x,e);if(hl>0&&y>.45)y-=hl/100*.2*Math.sin(Math.PI*(y-.45)/.55);tv.push(+clamp(y,0,1).toFixed(4))}
+      h+=`<feComponentTransfer in="${last}" result="gm">${fn('table',`tableValues="${tv.join(' ')}"`)}</feComponentTransfer>`;last='gm'}
+    if(sp>0){h+=`<feConvolveMatrix in="${last}" order="3" kernelMatrix="0 ${-a} 0 ${-a} ${+(1+4*a).toFixed(3)} ${-a} 0 ${-a} 0" divisor="1" edgeMode="duplicate" preserveAlpha="true" result="sp"/>`;last='sp'}
+    NF_SVG.insertAdjacentHTML('beforeend',h+'</filter>');NF_DONE.add(id);
+  }
+  return `url(#${id})`;
+}
+// look at the current frame and pick values that light up a dark scene
+function nightAuto(c){
+  const keep={};for(const k of[...NIGHT_KEYS,'bright'])keep[k]=c[k];for(const k of NIGHT_KEYS)c[k]=0;c.bright=0;render();
+  const t=document.createElement('canvas');t.width=160;t.height=90;const x=t.getContext('2d',{willReadFrequently:true});x.drawImage(cv,0,0,160,90);
+  const d=x.getImageData(0,0,160,90).data,H=new Array(256).fill(0);let n=0;
+  for(let i=0;i<d.length;i+=4){H[Math.min(255,Math.round(.2126*d[i]+.7152*d[i+1]+.0722*d[i+2]))]++;n++}
+  const pct=p=>{let s=0;for(let v=0;v<256;v++){s+=H[v];if(s>=p*n)return v/255}return 1};
+  const lo=pct(.01),md=pct(.5),hi=pct(.995),clip=H.slice(248).reduce((a,v)=>a+v,0)/n;
+  if(hi<.03){Object.assign(c,keep);render();return null} // the frame isn't on screen yet: change nothing
+  const b=Math.min(.18,Math.max(0,lo-.01));c.nBlack=Math.round(b/.18*100);
+  const m=Math.max(.01,(md-b)/(1-b));let e=Math.log(.28)/Math.log(m);e=clamp(e,1/(1+.7*1.6),1);c.nShadow=Math.round((1/e-1)/1.6*100); // middle grey lands a bit under half: lighter, still looks like night
+  const hm=Math.pow(Math.max(.01,(hi-b)/(1-b)),e);c.bright=Math.round(clamp((.92/hm-1)*100,0,60));
+  if(clip>.02){c.nHigh=Math.round(clamp(clip*900,25,70));c.bright=0} // sky or headlights burned: bring the upper tones down instead of brightening
+  c.nDenoise=Math.max(+keep.nDenoise||0,md<.2?35:md<.35?20:0);c.nSharp=Math.max(+keep.nSharp||0,c.nShadow>0?15:0);
+  return c.nShadow||c.nBlack||c.bright||c.nHigh;
+}
+function nightPanel(c){
+  const cur=Object.entries(NIGHT_PRESETS).find(([,[,v]])=>NIGHT_KEYS.every(k=>(+(c[k]||0))===v[k]))?.[0]||'';
+  return `<div class="f"><span>Luz y escena</span><div class="seg">${Object.entries(NIGHT_PRESETS).map(([k,[l]])=>`<button type="button" data-nset="${k}" class="${cur===k?'on':''}">${l}</button>`).join('')}<button type="button" data-act="nauto">Automático</button></div></div>`
+    +`<p class="hint" style="margin:0">De noche levanta las sombras sin quemar los faroles, limpia el grano y marca los bordes (<b>Leer chapas</b> prioriza la nitidez). De día baja las luces altas para recuperar cielo y autos blancos. <b>Automático</b> mira el cuadro actual y elige por vos.</p>`
+    +`<div class="row2">`+rng('Levantar sombras','nShadow',+(c.nShadow||0),0,100,1,1,'int')+rng('Bajar luces altas','nHigh',+(c.nHigh||0),0,100,1,1,'int')+`</div>`+rng('Negros más limpios','nBlack',+(c.nBlack||0),0,100,1,1,'int')
+    +`<div class="row2">`+rng('Quitar grano','nDenoise',+(c.nDenoise||0),0,100,1,1,'int')+rng('Nitidez','nSharp',+(c.nSharp||0),0,100,1,1,'int')+`</div>`;
+}
+function nightClick(e){
+  const c=getSel();if(!c||S.sel?.type!=='video')return false;
+  const p=e.target.closest('[data-nset]');
+  if(p){const prev=snap();Object.assign(c,NIGHT_PRESETS[p.dataset.nset][1]);commit(prev);renderInsp();return true}
+  const a=e.target.closest('[data-act="nauto"]');
+  if(a){const prev=snap();const did=nightAuto(c);commit(prev);renderInsp();toast(did===null?'No pude leer este cuadro todavía; esperá un segundo y probá de nuevo':did?'Listo: ajustado según este cuadro':'Este cuadro ya se ve bien; no hizo falta cambiar nada');return true}
+  return false;
+}
+
 /* ---------- markers that follow an object (same code in desktop and phone apps) ---------- */
 function hexA(h,a){const n=parseInt(String(h).slice(1),16);return`rgba(${n>>16},${n>>8&255},${n&255},${a})`}
 function isLight(h){const n=parseInt(String(h).slice(1),16);return((n>>16)*299+((n>>8&255)*587)+(n&255)*114)/1000>150}
@@ -928,7 +987,7 @@ const SHEETS={
       rng('Acercamiento','zAmt',c.zAmt??2,1,6,.05,1,'x')+`<div class="row2">`+rng('Empieza en','zStart',c.zStart??0,0,Math.max(.1,+cd.toFixed(1)),.1,1,'s')+rng('Transición','zRamp',c.zRamp??.8,.1,3,.1,1,'s')+`</div>`+seg('Al final del clip','zBack',c.zBack||'no',[['no','Queda cerca'],['yes','Vuelve atrás']])}
     return h},
   color:c=>{if(!c||S.sel.type!=='video')return null;const m=S.media.get(c.mediaId)||{},th=m.kind==='color'?`linear-gradient(135deg,${m.colors[0]},${m.colors[1]})`:(m.thumb?`url(${m.thumb})`:(m.url&&m.kind==='image'?`url(${m.url})`:'none'));
-    return`<div class="grid4">${Object.entries(FILTERS).map(([k,[l,f]])=>`<button type="button" class="fx${c.filter===k?' on':''}" data-set="filter" data-v="${k}"><i style="background:${th};background-size:cover;filter:${f||'none'}"></i>${l}</button>`).join('')}</div>`+rng('Brillo','bright',c.bright,-60,60,1,1,'sgn')+rng('Contraste','contrast',c.contrast,-60,60,1,1,'sgn')+rng('Saturación','sat',c.sat,-100,100,1,1,'sgn')},
+    return`<div class="grid4">${Object.entries(FILTERS).map(([k,[l,f]])=>`<button type="button" class="fx${c.filter===k?' on':''}" data-set="filter" data-v="${k}"><i style="background:${th};background-size:cover;filter:${f||'none'}"></i>${l}</button>`).join('')}</div>`+rng('Brillo','bright',c.bright,-60,60,1,1,'sgn')+rng('Contraste','contrast',c.contrast,-60,60,1,1,'sgn')+rng('Saturación','sat',c.sat,-100,100,1,1,'sgn')+nightPanel(c)},
   fx:c=>{if(!c||S.sel.type!=='video')return null;return`<div class="grid4">${Object.entries(EFFECTS).map(([k,[l,ico]])=>`<button type="button" class="fx${(c.fx||'none')===k?' on':''}" data-set="fx" data-v="${k}"><i class="eff"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ico}</svg></i>${l}</button>`).join('')}</div>`+(c.fx&&c.fx!=='none'?rng('Intensidad','fxAmt',c.fxAmt??1,20,200,1,100,'pct'):'')},
   date:c=>{if(!c||S.sel.type!=='video')return null;return stampPanel(c)},
   mark:c=>{if(!c||S.sel.type!=='video')return null;return markPanel(c)},
@@ -951,6 +1010,7 @@ shBody.addEventListener('input',e=>{
 shBody.addEventListener('change',e=>{if(markChange(e))return;if(e.target.dataset.stampdt){const c=getSel();if(c){const prev=snap();if(stampSetFromInput(c,e.target.value)){commit(prev);refreshSheet()}}return}if(pend!=null){commit(pend);pend=null;renderTimeline()}});
 shBody.addEventListener('click',e=>{
   if(markClick(e))return;
+  if(nightClick(e))return;
   const b=e.target.closest('[data-set]');
   if(b){const prev=snap();let v=b.dataset.v;if(b.dataset.num)v=parseFloat(v);const k=b.dataset.set;
     if(k==='aspect'){S.proj.aspect=v;applyAspect()}else if(k==='magnet'){S.magnet=!!v;try{localStorage.setItem('tijera-movil-magnet',v?'1':'0')}catch(_){}}
@@ -1152,14 +1212,21 @@ async function audioRange(m,t0,t1,actx){
 /* ---------- export ---------- */
 const QLBL={720:'720p',1080:'1080p',1440:'2K',2160:'4K'};
 const QUAL={alta:['Alta','liviano, ideal para historias y WhatsApp',12],muyalta:['Muy alta','casi sin pérdida, para YouTube',24],maxima:['Máxima','igual al original, archivos grandes',45]};
-let EX={q:1080,fps:30,qual:'alta',cancel:false,blob:null,name:''};
-try{const s=JSON.parse(localStorage.getItem('tijera-movil-exp')||'null');if(s)Object.assign(EX,{q:s.q||1080,fps:s.fps||30,qual:s.qual||'alta'})}catch(e){}
+let EX={q:1080,fps:30,qual:'alta',kind:'video',ifmt:'png',cancel:false,blob:null,name:''};
+try{const s=JSON.parse(localStorage.getItem('tijera-movil-exp')||'null');if(s)Object.assign(EX,{q:s.q||1080,fps:s.fps||30,qual:s.qual||'alta',ifmt:s.ifmt||'png'})}catch(e){}
 function expDims(){const[w,h]=ASPECTS[S.proj.aspect],k=EX.q/Math.min(w,h);return[Math.round(w*k/2)*2,Math.round(h*k/2)*2]}
 function expBitrate(w,h){const base=QUAL[EX.qual][2]*1e6,cap={alta:50e6,muyalta:100e6,maxima:160e6}[EX.qual];return Math.round(Math.min(cap,base*Math.pow(w*h/(1920*1080),.9)*Math.pow(EX.fps/30,.8)))}
 const card=$('#expCard'),modal=$('#expModal');
 function expSetup(){
   const[w,h]=expDims(),br=expBitrate(w,h),mb=br*total()/8/1048576;
+  if(EX.kind==='image'){card.innerHTML=`<h2>Exportar imagen</h2>
+  ${seg('Qué exportar','kind',EX.kind,[['video','Video'],['image','Imagen de este cuadro']])}
+  ${seg('Resolución','q',EX.q,[[720,'720p'],[1080,'1080p'],[1440,'2K'],[2160,'4K']],true)}
+  ${seg('Formato','ifmt',EX.ifmt,[['png','PNG (sin pérdida)'],['jpg','JPG (más liviano)']])}
+  <p class="hint">${w} × ${h} · el cuadro donde está el cabezal (${fmtTC(S.time)}), leído del archivo original, con todos tus textos, filtros y marcadores.</p>
+  <div class="btns"><button class="btn" data-x="close">Cancelar</button><button class="btn primary" data-x="go">Guardar imagen</button></div>`;return}
   card.innerHTML=`<h2>Exportar video</h2>
+  ${seg('Qué exportar','kind',EX.kind,[['video','Video'],['image','Imagen de este cuadro']])}
   ${seg('Resolución','q',EX.q,[[720,'720p'],[1080,'1080p'],[1440,'2K'],[2160,'4K']],true)}
   ${seg('Cuadros por segundo','fps',EX.fps,[[24,'24'],[30,'30'],[60,'60']],true)}
   ${seg('Calidad','qual',EX.qual,[['alta','Alta'],['muyalta','Muy alta'],['maxima','Máxima']])}
@@ -1168,14 +1235,14 @@ function expSetup(){
   <div class="btns"><button class="btn" data-x="close">Cancelar</button><button class="btn primary" data-x="go">Exportar</button></div>`;
 }
 card.addEventListener('click',e=>{const s=e.target.closest('[data-set]');
-  if(s){const k=s.dataset.set;let v=s.dataset.v;if(s.dataset.num)v=+v;EX[k]=v;try{localStorage.setItem('tijera-movil-exp',JSON.stringify({q:EX.q,fps:EX.fps,qual:EX.qual}))}catch(_){}expSetup();return}
+  if(s){const k=s.dataset.set;let v=s.dataset.v;if(s.dataset.num)v=+v;EX[k]=v;try{localStorage.setItem('tijera-movil-exp',JSON.stringify({q:EX.q,fps:EX.fps,qual:EX.qual,ifmt:EX.ifmt}))}catch(_){}expSetup();return}
   const b=e.target.closest('[data-x]');if(!b)return;const x=b.dataset.x;
-  if(x==='close'){modal.hidden=true;return}if(x==='go'){runExport();return}if(x==='cancel'){EX.cancel=true;return}if(x==='save'){saveExport(b);return}
+  if(x==='close'){modal.hidden=true;return}if(x==='go'){if(EX.kind==='image')exportStill();else runExport();return}if(x==='cancel'){EX.cancel=true;return}if(x==='save'){saveExport(b);return}
 });
 $('#exportBtn').addEventListener('click',()=>{
   if(total()<.1){toast('Agregá algo a la línea de tiempo antes de exportar');return}
   if(!('VideoEncoder' in window)){toast('Este navegador no puede exportar. Abrí la página en Chrome actualizado.',5000);return}
-  setPlaying(false);closeSheet();expSetup();modal.hidden=false;
+  setPlaying(false);closeSheet();EX.kind='video';expSetup();modal.hidden=false;
 });
 /* RGB → video colour (BT.709, standard range) done here on the GPU, so every phone encodes the same and the file is labelled correctly */
 const BT709={primaries:'bt709',transfer:'bt709',matrix:'bt709',fullRange:false};
@@ -1281,6 +1348,23 @@ async function runExport(){
   const secs=(performance.now()-t0)/1000,mbps=blob.size*8/T/1e6,mb=blob.size/1048576;
   EX.name=(S.projName||'mi-video').replace(/[\\/:*?"<>|]/g,'')+'.mp4';
   card.innerHTML=`<h2>¡Listo!</h2><video controls playsinline src="${URL.createObjectURL(blob)}"></video><p class="hint">${QLBL[EX.q]} (${w} × ${h}) · ${fps} fps · ${Math.round(mbps)} Mbps · ${mb>=1024?(mb/1024).toFixed(2)+' GB':Math.round(mb)+' MB'} · ${fmtETA(secs)} de exportación${mix?'':' · sin sonido'}</p><p class="hint" id="xMsg"></p><div class="btns"><button class="btn" data-x="close">Cerrar</button><button class="btn primary" data-x="save">Guardar en el teléfono</button></div>`;
+}
+// one frame from the original file at the chosen resolution, with every edit applied
+async function exportStill(){
+  const t=S.time,[w,h]=expDims(),png=EX.ifmt!=='jpg';
+  card.innerHTML=`<h2>Guardando imagen…</h2><p class="tc" id="xTxt">Leyendo el cuadro del archivo original…</p>`;
+  const keepSel=S.sel;S.exporting=true;S.sel=null;cv.width=w;cv.height=h;SCALE=w/ASPECTS[S.proj.aspect][0];
+  const rds=[];let fail=null,blob=null;
+  try{
+    for(const v of videosAt(t)){const m=S.media.get(v.clip.mediaId);if(!m||m.kind!=='video')continue;
+      const rd=new VReader(m);rds.push(rd);await rd.init(v.local);const f=await rd.frameAt(v.local);if(f)expFrames.set(v.clip.id,f)}
+    S.time=t;render();blob=await new Promise(r=>cv.toBlob(r,png?'image/png':'image/jpeg',.95));
+    if(!blob)throw new Error('El teléfono no pudo crear la imagen. Probá con una resolución más chica.');
+  }catch(e){console.error(e);fail=e}
+  for(const rd of rds)rd.close();expFrames.clear();S.exporting=false;SCALE=.5;applyAspect();S.time=t;S.sel=keepSel;
+  if(fail){finishFail(String(fail.message||fail));return}
+  EX.blob=blob;EX.name=(S.projName||'cuadro').replace(/[\\/:*?"<>|]/g,'')+' '+fmtTC(t).replace(/[:.]/g,'-')+(png?'.png':'.jpg');
+  card.innerHTML=`<h2>¡Listo!</h2><img src="${URL.createObjectURL(blob)}" alt="Cuadro exportado" style="width:100%;border-radius:10px;background:#000"><p class="hint">Imagen ${w} × ${h} · ${png?'PNG':'JPG'} · ${Math.max(1,Math.round(blob.size/1024))} KB · cuadro en ${fmtTC(t)}</p><p class="hint" id="xMsg"></p><div class="btns"><button class="btn" data-x="close">Cerrar</button><button class="btn primary" data-x="save">Guardar en el teléfono</button></div>`;
 }
 function finishFail(msg){card.innerHTML=`<h2>No se pudo exportar</h2><div class="note bad">${esc(msg)}</div><div class="btns"><button class="btn" data-x="close">Cerrar</button></div>`;S.exporting=false;SCALE=.5;applyAspect()}
 // inside the Android app: stream the video to the phone's gallery in pieces

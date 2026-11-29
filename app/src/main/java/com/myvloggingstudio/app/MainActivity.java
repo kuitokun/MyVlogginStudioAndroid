@@ -240,23 +240,27 @@ public class MainActivity extends Activity {
     private class Saver {
         private final Map<String, OutputStream> outs = new ConcurrentHashMap<>();
         private final Map<String, Uri> uris = new ConcurrentHashMap<>();
+        private final Map<String, String> where = new ConcurrentHashMap<>();
 
         @JavascriptInterface
         public String begin(String name, String mime) {
             try {
                 ContentResolver cr = getContentResolver();
+                boolean image = mime != null && mime.startsWith("image/");
                 ContentValues cv = new ContentValues();
                 cv.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
                 cv.put(MediaStore.MediaColumns.MIME_TYPE, mime == null || mime.isEmpty() ? "video/mp4" : mime);
-                cv.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/MyVloggingStudio");
+                cv.put(MediaStore.MediaColumns.RELATIVE_PATH, (image ? Environment.DIRECTORY_PICTURES : Environment.DIRECTORY_MOVIES) + "/MyVloggingStudio");
                 cv.put(MediaStore.MediaColumns.IS_PENDING, 1);
-                Uri u = cr.insert(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), cv);
+                Uri u = cr.insert(image ? MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                                        : MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), cv);
                 if (u == null) return null;
                 OutputStream o = cr.openOutputStream(u);
                 if (o == null) { cr.delete(u, null, null); return null; }
                 String id = UUID.randomUUID().toString();
                 outs.put(id, new BufferedOutputStream(o, 1 << 20));
                 uris.put(id, u);
+                where.put(id, image ? "Imágenes/MyVloggingStudio" : "Películas/MyVloggingStudio");
                 return id;
             } catch (Exception e) {
                 return null;
@@ -285,7 +289,8 @@ public class MainActivity extends Activity {
                 ContentValues cv = new ContentValues();
                 cv.put(MediaStore.MediaColumns.IS_PENDING, 0);
                 getContentResolver().update(u, cv, null, null);
-                return "Películas/MyVloggingStudio";
+                String w = where.remove(id);
+                return w != null ? w : "Películas/MyVloggingStudio";
             } catch (Exception e) {
                 try { getContentResolver().delete(u, null, null); } catch (Exception ignored) { }
                 return null;
