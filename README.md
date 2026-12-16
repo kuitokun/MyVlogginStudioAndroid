@@ -28,3 +28,7 @@ Cada vez que subas archivos nuevos al repositorio, GitHub vuelve a compilar y re
 ## Dónde quedan los videos
 
 Los videos exportados se guardan en **Películas/MyVloggingStudio** y aparecen en la galería.
+
+## Recursos
+En la barra de abajo, **Recursos** trae stickers, sonidos, textos animados y efectos incluidos, y tus propios memes,
+clips y audios: tocá **+ Agregar** y quedan guardados en la app, sin internet. Los videos con fondo verde se recortan solos.
